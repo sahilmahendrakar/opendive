@@ -512,7 +512,7 @@ def main(argv=None, prog: str | None = None, description: str | None = None) -> 
         from ..goal.pickers import picker_of
         try:
             from .. import keychain as K
-            jev_key = bool(K.key(K.TYPESAFE_KEY)[0])
+            jev_key = not gv.get("privacy.gateway_only") and bool(K.key(K.TYPESAFE_KEY)[0])
         except Exception:                              # noqa: BLE001
             jev_key = False
         # the picker with Reasoning off (auto: Jev with a key when it picks one-step actions, else Kinglet); with
@@ -590,7 +590,9 @@ def make_voice_source(a, values: dict | None = None):
     values = values or {}
     from . import parakeet as PK
     from ..ui.prefs import SpeechControl
-    from ..settings import PARAKEET_WEIGHTS
+    from ..settings import PARAKEET_WEIGHTS, default_path
+    from pathlib import Path
+    from .spoken_shortcuts import SpokenShortcuts
     log = lambda s: print(s, file=sys.stderr)        # noqa: E731
 
     def build(name: str, vals: dict, progress=None):
@@ -619,6 +621,11 @@ def make_voice_source(a, values: dict | None = None):
     log(f"voice: commit {a.commit or V.DEFAULT_COMMIT} ({rule.name}), end of speech after {a.eos_ms} ms; input "
         f"{a.voice_file or 'microphone ' + str(a.mic_device or '(default)')}")
     src = V.VoiceSource(audio, rec, rule=rule, eos_ms=a.eos_ms, log=lambda s: print(s, file=sys.stderr))
+    shortcut_path = Path(a.settings or default_path()).expanduser().with_name("spoken-shortcuts.toml")
+    try:
+        src.listener.shortcuts = SpokenShortcuts.load(shortcut_path, V.normalize)
+    except (OSError, ValueError):
+        log(f"voice: couldn't load spoken shortcuts from {shortcut_path}; check its TOML format")
     src.speech = SpeechControl(rec, build, log=log)     # Settings > Models switches it between utterances
     if a.voice_save is not None:
         src.recordings = V.Recordings(a.voice_save or None, info={"model": getattr(rec, "model", "")},

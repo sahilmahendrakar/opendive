@@ -624,3 +624,24 @@ def test_a_long_keychain_value_is_kept_in_pieces():
     assert items[K.ANTHROPIC_KEY].startswith("b64:")
     K.KeychainStore(run=run).delete(K.CHATGPT)
     assert set(items) == {K.ANTHROPIC_KEY}
+
+
+def test_gateway_key_can_be_saved_and_removed_from_accounts_without_echoing_it(prefs, monkeypatch):
+    key = "sample-gateway-key-for-testing"
+    seen = []
+    def check(provider, values, env, store):
+        seen.append((provider, values["handoff.model"], store.get(K.GATEWAY_KEY) == key))
+        return True, "The selected model returned text.", []
+
+    monkeypatch.setattr(P, "test_connection", check)
+    prefs.command({"cmd": "provider", "provider": ST.GATEWAY})
+    prefs.command({"cmd": "save_key", "provider": ST.GATEWAY, "value": key})
+    state = prefs.pushed[-1]
+    assert seen == [(ST.GATEWAY, ST.GATEWAY_MODEL, True)]
+    assert state["handoff"]["keys"][K.GATEWAY_KEY] == {"saved": True, "masked": "", "where": "memory"}
+    assert state["handoff"]["tests"][ST.GATEWAY]["ok"]
+    assert key not in json.dumps(state)
+    with open(prefs.path) as settings_file:
+        assert key not in settings_file.read()
+    prefs.command({"cmd": "remove_key", "provider": ST.GATEWAY})
+    assert not prefs.pushed[-1]["handoff"]["keys"][K.GATEWAY_KEY]["saved"]

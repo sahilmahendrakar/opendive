@@ -160,6 +160,7 @@ def prepare(env=None) -> str:
     env["FASTCU_HOME"] = home                   # fastcu.live.weights puts the weight files here
     env["OPENDIVE_APP"] = "1"                   # permission messages name OpenDive, not a terminal
     env.setdefault("TOKENIZERS_PARALLELISM", "false")
+    env.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
     if "SSL_CERT_FILE" not in env:              # the bundled Python's OpenSSL with an up-to-date CA list
         try:
             import certifi  # noqa: PLC0415

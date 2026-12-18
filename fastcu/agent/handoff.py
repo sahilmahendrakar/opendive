@@ -69,20 +69,25 @@ class Handoff:
     def reconfigure(self, values: dict) -> dict:
         """New settings from the settings window, for this run: provider, model, limits, ask_first, and the mode
         (online only if it can be used). The next hand-off builds a new client. Returns the status."""
-        self.values.update({k: v for k, v in values.items() if k.startswith("handoff.")})
+        self.values.update({k: v for k, v in values.items() if k.startswith("handoff.") or k == "privacy.gateway_only"})
         self.client = None
         self.startup_note = ""
         return self.set_mode(self.values.get("handoff.mode", LOCAL))
 
     def provider_name(self) -> str:
         return {"anthropic": "Claude", "bedrock": "Claude on Amazon Bedrock", "openai": "OpenAI",
-                "chatgpt": "ChatGPT", "openai-bedrock": "OpenAI on Amazon Bedrock"}.get(
+                "chatgpt": "ChatGPT", "vercel-gateway": "Vercel AI Gateway", "openai-bedrock": "OpenAI on Amazon Bedrock"}.get(
                     self.values.get("handoff.provider", ""), "the online model")
 
     # -- a hand-off
     def confirm(self, text: str, session) -> bool:
         """handoff.ask_first: one yes/no before anything of this command is sent (both online routes)."""
-        if not self.values.get("handoff.ask_first") or session.dry_run:
+        if session.dry_run and self.values.get("privacy.gateway_only"):
+            session.out("  [hand-off] Show me keeps this request on this Mac")
+            self.last = Outcome("declined", "no cloud hand-off in Show me")
+            return False
+        must_ask = self.values.get("privacy.gateway_only") or self.values.get("handoff.ask_first")
+        if not must_ask or session.dry_run:
             return True
         q = f"  confirm: hand this off to {self.provider_name()}? It will see your screen -- {text!r}"
         session._note("ask", candidate="handoff", what=f"Hand off to {self.provider_name()}",

@@ -11,3 +11,5 @@ hf_cache/
 .cache/
 build/
 dist/
+.env.local
+node_modules/

@@ -51,7 +51,9 @@ ANTHROPIC, BEDROCK, OPENAI_BEDROCK = "anthropic", "bedrock", "openai-bedrock"
 OPENAI, CHATGPT = "openai", "chatgpt"          # the OpenAI API with a key | a ChatGPT Plus / Pro sign-in (plan usage)
 # Amazon Bedrock is not offered (owner 12-18: untested in the app; launch with Anthropic and OpenAI). The ids stay
 # for the dev tools (fastcu.goal's teacher); a settings file naming one falls back to the default.
-PROVIDERS = (ANTHROPIC, OPENAI, CHATGPT)
+GATEWAY = "vercel-gateway"
+GATEWAY_MODEL = "moonshotai/kimi-k3.1-pro"
+PROVIDERS = (ANTHROPIC, OPENAI, CHATGPT, GATEWAY)
 RETIRED_PROVIDERS = (BEDROCK, OPENAI_BEDROCK)
 EARLYBIRD, PARAKEET = "earlybird", "parakeet"
 SPEECH_MODELS = (EARLYBIRD, PARAKEET)
@@ -66,12 +68,13 @@ DEFAULT_MODEL = "claude-opus-5-5"        # the claude-api skill's default model 
 # this account could keep invoking on 2026-12-15 (results/handoff-openai-v1/README.md); others (gpt-6.1-terra,
 # the Astra line) need an AWS Marketplace subscription first.
 DEFAULT_MODELS = {ANTHROPIC: "claude-sonnet-5-5", BEDROCK: "claude-sonnet-5-5", OPENAI_BEDROCK: "us.openai.gpt-6.1-sol",
-                  OPENAI: "gpt-6-luna", CHATGPT: "gpt-6-luna"}   # Sonnet and Luna by default
+                  OPENAI: "gpt-6-luna", CHATGPT: "gpt-6-luna", GATEWAY: GATEWAY_MODEL}   # Sonnet and Luna by default
 SHORTCUT, TYPE_SHORTCUT, HOLD = "ctrl-opt-space", "ctrl-opt-t", "ctrl-opt"   # fastcu.ui.mac's defaults
 
 # key -> (default, kind, check). kind: str | int | float
 SCHEMA: dict[str, tuple] = {
     "handoff.mode": (LOCAL, str, (LOCAL, ONLINE)),
+    "privacy.gateway_only": (False, bool, None),
     "handoff.provider": (DEFAULT_PROVIDER, str, PROVIDERS),
     "handoff.model": (DEFAULT_MODEL, str, None),
     "handoff.max_steps": (20, int, (1, 200)),
@@ -220,6 +223,13 @@ def load(path: str | None = None, env=None, cli: dict | None = None) -> Settings
             values[k], sources[k] = parse_value(k, env[env_name(k)], f"${env_name(k)}"), "env"
     for k, v in (cli or {}).items():
         values[k], sources[k] = parse_value(k, v, "command line"), "cli"
+    if values["privacy.gateway_only"]:
+        restricted = {"actions.model": KINGLET, "handoff.provider": GATEWAY,
+                      "handoff.ask_first": True, "goal.kinglet_first": True}
+        if values["goal.picker"] == JEV:
+            restricted["goal.picker"] = "auto"
+        for key, value in restricted.items():
+            values[key], sources[key] = value, "privacy.gateway_only"
     if sources["handoff.model"] == "default":         # a model nobody chose follows the provider
         values["handoff.model"] = DEFAULT_MODELS[values["handoff.provider"]]
     elif not model_fits(values["handoff.provider"], values["handoff.model"]):
@@ -234,6 +244,8 @@ def model_fits(provider: str, model: str) -> bool:
     m = (model or "").lower()
     claude = "claude" in m or m.startswith("anthropic.")
     openai_like = m.startswith(("gpt-", "o1", "o3", "o4", "o5", "us.openai.", "openai."))
+    if provider == GATEWAY:
+        return "/" in m
     if provider in (ANTHROPIC, BEDROCK):
         return not openai_like
     if provider in (OPENAI, CHATGPT, OPENAI_BEDROCK):

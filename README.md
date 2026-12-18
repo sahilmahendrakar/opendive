@@ -77,3 +77,53 @@ Calendar, System Settings and the browser. How it was built: [OpenDive](https://
 ## License
 
 MIT
+
+## Optional Vercel AI Gateway hand-off
+
+Kinglet and speech recognition run on the Mac. The optional reasoning hand-off can use Vercel AI Gateway
+when the local model needs help. For a Gateway-only cloud configuration, add to
+`~/.config/fastcu/settings.toml`:
+
+```toml
+[privacy]
+gateway_only = true
+
+[handoff]
+mode = "online"
+model = "moonshotai/kimi-k3.1-pro"
+```
+
+In **Settings → Accounts → Vercel AI Gateway**, choose **Add Key**. OpenDive saves it in macOS
+Keychain and tests the model with a short prompt that contains no screen or speech data. You can
+also set `AI_GATEWAY_API_KEY` in the environment or in `~/.config/fastcu/.env.local`. With this profile, Kinglet stays the action model, other cloud providers cannot be used
+for reasoning, and OpenDive asks before a Gateway hand-off. Approved hand-offs can send the command and
+screenshots through Vercel to the selected model. Speech recognition and microphone audio stay local.
+With no Gateway key, hand-offs stay local. In this profile, Show Me does not send hand-offs. Downloads of model weights and actions you request in other
+apps, such as opening a website or sending a message, can still use the network.
+
+For the AI SDK sample, create a Git-ignored `.env.local` in the checkout root with the same environment
+variable or link it to the config file above. With Node.js 24, run:
+
+```sh
+npm ci --prefix examples/ai-gateway
+npm start --prefix examples/ai-gateway
+```
+
+The sample uses Gemini 2.5 Flash Lite. For a Token Pass key without Gemini access, run
+`AI_GATEWAY_MODEL=moonshotai/kimi-k3.1-pro npm start --prefix examples/ai-gateway`.
+
+## Spoken shortcuts
+
+Open **Settings → Shortcuts → Spoken shortcuts → Edit File**, or edit
+`~/.config/fastcu/spoken-shortcuts.toml` directly. Restart OpenDive after saving:
+
+```toml
+[shortcuts]
+"shiv on" = "Siobhan"
+"my sign off" = "Thanks, Jay"
+```
+
+Use the words the recognizer actually hears on the left and the exact replacement on the right.
+The longest complete match wins. A partial match waits for the rest of the phrase or for you to finish
+speaking. The file is local and applies only to speech. As with other speech text, a replacement can be
+included in a command you explicitly hand off to the cloud.
