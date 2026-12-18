@@ -51,8 +51,10 @@ def credentials(values: dict, env, home: str | None = None) -> tuple[bool, str]:
     if values.get("privacy.gateway_only") and values.get("handoff.provider") != GATEWAY:
         return False, "only Vercel AI Gateway is allowed by the privacy setting"
     if values.get("handoff.provider") == GATEWAY:
-        from .vercel_gateway import api_key
-        return (True, "") if api_key(env) else (False, "set AI_GATEWAY_API_KEY in the local .env.local")
+        from .vercel_gateway import key_source
+        if not key_source(env)[0]:
+            return False, "add a Vercel AI Gateway key in Settings > Accounts"
+        return True, ""
     if values.get("handoff.provider") in AWS_PROVIDERS:
         home = home or os.path.expanduser("~")
         files = [os.path.join(home, ".aws", f) for f in ("credentials", "config")]

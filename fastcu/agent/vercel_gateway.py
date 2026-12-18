@@ -5,6 +5,7 @@ import shlex
 import urllib.request
 from pathlib import Path
 
+from .. import keychain as K
 from ..settings import default_path
 from .openai_responses import ProviderError, ResponsesClient
 
@@ -12,9 +13,10 @@ API = "https://ai-gateway.vercel.sh/v1"
 KEY = "AI_GATEWAY_API_KEY"
 
 
-def api_key(env) -> str:
-    if env.get(KEY, "").strip():
-        return env[KEY].strip()
+def key_source(env, store=None) -> tuple[str, str]:
+    value, source = K.key(K.GATEWAY_KEY, env, store)
+    if value and value.strip():
+        return value.strip(), source
     path = Path(default_path(env)).with_name(".env.local")
     try:
         with path.open(encoding="utf-8") as file:
@@ -22,10 +24,10 @@ def api_key(env) -> str:
                 name, sep, value = line.strip().removeprefix("export ").partition("=")
                 if sep and name.strip() == KEY:
                     words = shlex.split(value, comments=True)
-                    return words[0] if len(words) == 1 else ""
+                    return (words[0], "dotenv") if len(words) == 1 and words[0] else ("", "")
     except (OSError, UnicodeError, ValueError):
         pass
-    return ""
+    return "", ""
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -34,12 +36,12 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class GatewayClient(ResponsesClient):
-    def __init__(self, env=None, opener=None):
+    def __init__(self, env=None, opener=None, store=None):
         env = os.environ if env is None else env
         def token():
-            key = api_key(env)
+            key, _ = key_source(env, store)
             if not key:
-                raise ProviderError(401, "set AI_GATEWAY_API_KEY in the local .env.local")
+                raise ProviderError(401, "add a Vercel AI Gateway key in Accounts")
             return key
 
         open_gateway = opener or urllib.request.build_opener(NoRedirect()).open

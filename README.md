@@ -93,8 +93,9 @@ mode = "online"
 model = "moonshotai/kimi-k3.1-pro"
 ```
 
-Set `AI_GATEWAY_API_KEY` in the environment or in `~/.config/fastcu/.env.local`. The key never belongs
-in `settings.toml`. With this profile, Kinglet stays the action model, other cloud providers cannot be used
+In **Settings → Accounts → Vercel AI Gateway**, choose **Add Key**. OpenDive saves it in macOS
+Keychain and tests the model with a short prompt that contains no screen or speech data. You can
+also set `AI_GATEWAY_API_KEY` in the environment or in `~/.config/fastcu/.env.local`. With this profile, Kinglet stays the action model, other cloud providers cannot be used
 for reasoning, and OpenDive asks before a Gateway hand-off. Approved hand-offs can send the command and
 screenshots through Vercel to the selected model. Speech recognition and microphone audio stay local.
 With no Gateway key, hand-offs stay local. In this profile, Show Me does not send hand-offs. Downloads of model weights and actions you request in other
@@ -113,7 +114,8 @@ The sample uses Gemini 2.5 Flash Lite. For a Token Pass key without Gemini acces
 
 ## Spoken shortcuts
 
-Create `~/.config/fastcu/spoken-shortcuts.toml` beside your settings, then restart OpenDive:
+Open **Settings → Shortcuts → Spoken shortcuts → Edit File**, or edit
+`~/.config/fastcu/spoken-shortcuts.toml` directly. Restart OpenDive after saving:
 
 ```toml
 [shortcuts]

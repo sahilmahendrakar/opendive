@@ -262,7 +262,7 @@
 
   // The Reasoning sheet: a Provider menu (Off, or one of the providers) and a Model menu ("dropdown for
   // provider, and then a dropdown for model"). Choices apply at once, like the rest.
-  var CONNECT = { anthropic: "Add Key", openai: "Add Key", chatgpt: "Sign In", typesafe: "Add Key" };
+  var CONNECT = { anthropic: "Add Key", openai: "Add Key", chatgpt: "Sign In", typesafe: "Add Key", "vercel-gateway": "Add Key" };
   function acctState(id, conn) { return conn ? statusLine("ok", "Connected") : connectBtn(id, CONNECT[id]); }
   function modelsOf(p) { return S.handoff.models[p] || []; }
 
@@ -301,6 +301,7 @@
     { id: "anthropic", secret: "anthropic-api-key", name: "Anthropic", icon: "claude", desc: "Claude models, billed to your Claude Console account. Claude plans can't be used by other apps.", env: "ANTHROPIC_API_KEY", ph: "sk-ant-…" },
     { id: "chatgpt", name: "OpenAI (ChatGPT plan)", icon: "openai", desc: "Uses your ChatGPT Plus or Pro plan. No API key needed." },
     { id: "openai", secret: "openai-api-key", name: "OpenAI (API key)", icon: "openai", desc: "GPT models, billed to your OpenAI API account.", env: "OPENAI_API_KEY", ph: "sk-…" },
+    { id: "vercel-gateway", secret: "ai-gateway-api-key", name: "Vercel AI Gateway", icon: "cloud", desc: "Use your Vercel or Token Pass API key for cloud hand-offs.", env: "AI_GATEWAY_API_KEY", ph: "Paste your Gateway key" },
     { id: "typesafe", secret: "typesafe-api-key", name: "TypeSafe", icon: "pointer", desc: "For Jev, a computer-use model in the cloud.", env: "TYPESAFE_API_KEY", ph: "Paste your key" }
   ];
 
@@ -313,9 +314,9 @@
     var under = t ? '<div class="row-status">' + t + '</div>' : "";
     if (k.saved) {
       if (adding === a.id) adding = null;
-      var src = k.where === "env" ? "from " + a.env : "in your Keychain";
+      var src = k.where === "env" ? "from " + a.env : k.where === "dotenv" ? "from .env.local" : "in your Keychain";
       return acctRow(a, esc(a.desc) + '<div class="row-status">' + statusLine("ok", "Connected") + ' <span class="mono muted">' + esc(k.masked) + '</span> <span class="muted">· ' + src + '</span></div>' + under,
-        '<button class="btn" data-test="' + a.id + '">Test</button>' + (k.where === "env" ? "" : '<button class="btn" data-remove="' + a.id + '">Remove</button>'));
+        '<button class="btn" data-test="' + a.id + '">Test</button>' + (["env", "dotenv"].indexOf(k.where) >= 0 ? "" : '<button class="btn" data-remove="' + a.id + '">Remove</button>'));
     }
     if (adding === a.id) {
       var dk = "key-" + a.id;
@@ -338,9 +339,12 @@
 
   function accounts() {
     var by = {}; ACCOUNTS.forEach(function (a) { by[a.id] = a; });
+    var gateway = keyAccount(by["vercel-gateway"]);
+    var onlyGateway = !!S.settings["privacy.gateway_only"];
     return '<h1 class="pane-title">Accounts</h1><p class="pane-lede">Connect a cloud model once, then pick it in <a data-goto="models">Models</a>. Keys stay in your Mac\'s Keychain, never in the settings file.</p>' +
-      section("Reasoning", '<div class="group">' + keyAccount(by.anthropic) + chatgptAccount(by.chatgpt) + keyAccount(by.openai) + '</div>') +
-      section("Computer use", '<div class="group">' + keyAccount(by.typesafe) + '</div>');
+      section("Reasoning", '<div class="group">' + (onlyGateway ? gateway :
+        keyAccount(by.anthropic) + chatgptAccount(by.chatgpt) + keyAccount(by.openai) + gateway) + '</div>') +
+      (onlyGateway ? "" : section("Computer use", '<div class="group">' + keyAccount(by.typesafe) + '</div>'));
   }
 
   // ------------------------------------------------------------------ Memory › People (the pane is
@@ -441,6 +445,9 @@
         row("Type a command", "Opens a text field.", recorder("ui.type_shortcut") +
           (v["ui.type_shortcut"] !== "none" ? '<button class="btn" data-clear="ui.type_shortcut" aria-label="Turn off">Off</button>' : "")) +
         '</div>', { note: recording ? "Press the keys you want, with at least one of ⌃ ⌥ ⌘. Esc cancels." : "" }) +
+      section("Speech", '<div class="group">' +
+        row("Spoken shortcuts", "Replace misheard words or expand phrases. Reopen OpenDive after editing.",
+          '<button class="btn" data-open="spoken-shortcuts">Edit File</button>') + '</div>') +
       section("Always", '<div class="group">' + S.shortcuts.fixed.map(function (f) {
         return row(esc(f[0]), "", '<span class="keys">' + (f[1] === "cmd-comma" ? "<kbd>⌘</kbd><kbd>,</kbd>" : keycaps(f[1])) + '</span>');
       }).join("") + '</div>', { note: "Moving the mouse or typing yourself also takes control back at any time." });
@@ -584,7 +591,7 @@
     if (closest(t, "[data-sheet-done]") || (t.hasAttribute && t.hasAttribute("data-sheet-close"))) { sheet = null; return render(); }
     if ((el = closest(t, "[data-connect]"))) {
       var cid = el.getAttribute("data-connect");
-      sheet = null; adding = ["anthropic", "openai", "typesafe"].indexOf(cid) >= 0 ? cid : null;
+      sheet = null; adding = ["anthropic", "openai", "typesafe", "vercel-gateway"].indexOf(cid) >= 0 ? cid : null;
       return window.opendive.pane("accounts");
     }
     if (closest(t, "[data-person-add]")) { editing = "new"; drafts["p-for"] = null; return render(); }

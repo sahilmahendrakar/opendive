@@ -25,10 +25,11 @@ import threading
 SERVICE = "OpenDive"
 ANTHROPIC_KEY = "anthropic-api-key"
 OPENAI_KEY = "openai-api-key"
+GATEWAY_KEY = "ai-gateway-api-key"
 TYPESAFE_KEY = "typesafe-api-key"      # Jev, the cloud computer-use option (fastcu.live.jev)
 CHATGPT = "chatgpt-sign-in"            # JSON: tokens, issued client id, host id, the account's email
-NAMES = (ANTHROPIC_KEY, OPENAI_KEY, TYPESAFE_KEY, CHATGPT)
-ENV = {ANTHROPIC_KEY: "ANTHROPIC_API_KEY", OPENAI_KEY: "OPENAI_API_KEY", TYPESAFE_KEY: "TYPESAFE_API_KEY"}
+NAMES = (ANTHROPIC_KEY, OPENAI_KEY, GATEWAY_KEY, TYPESAFE_KEY, CHATGPT)
+ENV = {ANTHROPIC_KEY: "ANTHROPIC_API_KEY", OPENAI_KEY: "OPENAI_API_KEY", GATEWAY_KEY: "AI_GATEWAY_API_KEY", TYPESAFE_KEY: "TYPESAFE_API_KEY"}
 SECURITY = "/usr/bin/security"
 NOT_FOUND = 44                         # security's exit status for "the specified item could not be found"
 
