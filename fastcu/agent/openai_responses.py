@@ -65,7 +65,7 @@ def describe(e: Exception) -> str:
     if e.status_code == 429:
         return "rate limited; try again later"
     if e.status_code >= 500:
-        return "OpenAI had an error; try again later"
+        return "the model provider had an error; try again later"
     return f"the provider answered {e.status_code}: {e.message[:160]}"
 
 
@@ -239,7 +239,7 @@ class ResponsesClient:
 
     screenshot_each_turn = True
 
-    def __init__(self, token, plan: bool = False, effort: str = EFFORT, base: str = API, opener=None):
+    def __init__(self, token, plan: bool = False, effort: str | None = EFFORT, base: str = API, opener=None):
         self.token, self.plan, self.effort, self.base = token, plan, effort, base
         self.open = opener or urllib.request.urlopen
         self.messages = self
@@ -263,7 +263,9 @@ class ResponsesClient:
     def body(self, model: str, max_tokens: int, system: str, items: list, plain: bool = False) -> dict:
         """plain: a one-answer request (goal mode's step picker): no agent tools, no agent instructions."""
         b = {"model": model, "instructions": system if plain else system + SYSTEM_EXTRA, "input": items,
-             "reasoning": {"effort": self.effort}, "store": False, "stream": True}
+             "store": False, "stream": True}
+        if self.effort is not None:
+            b["reasoning"] = {"effort": self.effort}
         if not plain:
             b["tools"], b["tool_choice"] = tools_for(self.plan), "auto"
         if not self.plan:

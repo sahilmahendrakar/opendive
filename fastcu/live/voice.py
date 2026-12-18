@@ -607,6 +607,8 @@ class Listener:
         self.utterances = 0
         self.forced = False                     # begin(): the next block starts an utterance whatever its level
         self.held = False                       # begin(): no end of speech at a pause; the close ends the command
+        self.shortcuts = None                   # spoken substitutions, kept local
+        self.last_raw_hyp: Hyp = []
         self.rewrite = None                     # optional: [(word, conf)] -> [(word, conf)] (known names as written)
         self.revise_at_end = False              # at the end, say the final reading when it differs from the words emitted
 
@@ -654,7 +656,7 @@ class Listener:
             self.active, self.silent, self.steps = True, 0, 0
             self.rec.start()
             self.committer.reset()
-            self.hyp = []
+            self.hyp, self.last_raw_hyp = [], []
             feed, self.pre = self.pre, []
         else:
             feed = [block]
@@ -680,15 +682,26 @@ class Listener:
         except Exception:                       # a rule about names never stops the listening
             return hyp
 
+    def _read_hyp(self, raw: Hyp, final: bool = False) -> Hyp:
+        hyp = normalize_words(raw)
+        if self.shortcuts is not None:
+            hyp = self.shortcuts(hyp, final=final)
+        return self._names(hyp)
+
     def _hyp(self, raw: Hyp) -> list[Heard]:
-        self.hyp = self._names(normalize_words(raw))
+        if raw and self.shortcuts is not None:
+            self.last_raw_hyp = raw
+        self.hyp = self._read_hyp(raw)
         if self.on_hyp:
             self.on_hyp(self.hyp, self.now)
         return [Heard(WORD, c.word, c.t, c.conf, c.shown_t)
                 for c in self.committer.update(self.hyp, self.now, self.silent)]
 
     def _end(self) -> list[Heard]:
-        final = self._names(normalize_words(self.rec.finish())) if self.steps else []
+        raw = self.rec.finish() if self.steps else []
+        if self.shortcuts is not None and not raw:
+            raw = self.last_raw_hyp
+        final = self._read_hyp(raw, final=True)
         if final or not self.hyp:
             self.hyp = final
         if self.on_hyp:

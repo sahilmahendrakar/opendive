@@ -543,3 +543,18 @@ def test_cli_voice_run_the_final_reading_corrects_the_unfinished_step_async(worl
     out = capsys.readouterr()
     assert rc == 0 and world.opened == ["Spotify", "Finder"], out.out + out.err
     assert "[final reading] 'and book finder' -> 'and open finder'" in out.out + out.err
+
+
+def test_spoken_shortcut_reaches_the_session_only_after_the_phrase_matches():
+    from fastcu.live.spoken_shortcuts import SpokenShortcuts
+
+    script = hyps("open:0.95 sea:0.95", "open:0.95 sea:0.95 quill:0.95")
+    listener = V.Listener(FakeRec(script), "s1", vad=lambda _: True, preroll_ms=0)
+    listener.shortcuts = SpokenShortcuts({"sea quill": "SQL"}, V.normalize)
+    listener.begin()
+    loud = np.full(V.STEP, 0.1, np.float32)
+    first = listener.push(loud)
+    assert "sea" not in [event.text for event in first]
+    result = first + listener.push(loud) + listener.close()
+    assert [event.text for event in result if event.kind == V.WORD] == ["open", "SQL"]
+    assert result[-1].kind == V.END

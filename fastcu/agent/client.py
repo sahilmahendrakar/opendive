@@ -17,15 +17,15 @@ import importlib.util
 import os
 
 from .. import keychain as K
-from ..settings import ANTHROPIC, BEDROCK, CHATGPT, OPENAI, OPENAI_BEDROCK
+from ..settings import ANTHROPIC, BEDROCK, CHATGPT, GATEWAY, OPENAI, OPENAI_BEDROCK
 
 AWS_PROVIDERS = (BEDROCK, OPENAI_BEDROCK)
 INSTALL = {ANTHROPIC: "pip install -e '.[agent]'", BEDROCK: "pip install -e '.[bedrock]'",
            OPENAI_BEDROCK: "pip install -e '.[openai-bedrock]'", OPENAI: "", CHATGPT: ""}
 NEEDS = {ANTHROPIC: ("anthropic",), BEDROCK: ("anthropic", "botocore"), OPENAI_BEDROCK: ("boto3",),
-         OPENAI: (), CHATGPT: ()}             # OpenAI's own API: the standard library only (openai_responses.py)
+         OPENAI: (), CHATGPT: (), GATEWAY: ()}             # OpenAI's own API: the standard library only (openai_responses.py)
 WHERE = {ANTHROPIC: "Anthropic API", BEDROCK: "Amazon Bedrock", OPENAI_BEDROCK: "Amazon Bedrock",
-         OPENAI: "OpenAI API", CHATGPT: "ChatGPT plan"}
+         OPENAI: "OpenAI API", CHATGPT: "ChatGPT plan", GATEWAY: "Vercel AI Gateway"}
 KEY_VARS = ("ANTHROPIC_API_KEY",)
 AWS_VARS = ("AWS_ACCESS_KEY_ID", "AWS_PROFILE", "AWS_BEARER_TOKEN_BEDROCK", "AWS_WEB_IDENTITY_TOKEN_FILE",
             "AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")
@@ -48,6 +48,11 @@ def region(values: dict, env) -> str:
 
 def credentials(values: dict, env, home: str | None = None) -> tuple[bool, str]:
     """Do credentials LOOK present (environment / files only: no request, no AWS call)? (ok, what is missing)"""
+    if values.get("privacy.gateway_only") and values.get("handoff.provider") != GATEWAY:
+        return False, "only Vercel AI Gateway is allowed by the privacy setting"
+    if values.get("handoff.provider") == GATEWAY:
+        from .vercel_gateway import api_key
+        return (True, "") if api_key(env) else (False, "set AI_GATEWAY_API_KEY in the local .env.local")
     if values.get("handoff.provider") in AWS_PROVIDERS:
         home = home or os.path.expanduser("~")
         files = [os.path.join(home, ".aws", f) for f in ("credentials", "config")]
@@ -110,6 +115,9 @@ def make_client(values: dict, env=None):
     if not ok:
         raise AgentUnavailable(why)
     provider = values.get("handoff.provider")
+    if provider == GATEWAY:
+        from .vercel_gateway import GatewayClient
+        return GatewayClient(env)
     if provider == OPENAI_BEDROCK:
         from .openai_bedrock import ConverseClient
         return ConverseClient.connect(region(values, env))

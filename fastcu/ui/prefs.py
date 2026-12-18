@@ -37,10 +37,12 @@ PROVIDERS = [
      "help": "Uses your ChatGPT Plus or Pro plan, no API key needed. Your browser opens to sign in."},
     {"id": ST.OPENAI, "family": "gpt", "name": "OpenAI (API key)", "via": "GPT models, with an API key", "secret": K.OPENAI_KEY,
      "help": "Usage is billed to that OpenAI API account."},
+    {"id": ST.GATEWAY, "name": "Vercel AI Gateway", "via": "Uses the API key in your local .env.local"},
 ]
 AWS_IDS = (ST.BEDROCK, ST.OPENAI_BEDROCK)
 
 MODELS = {
+    ST.GATEWAY: [{"id": ST.GATEWAY_MODEL, "name": "Kimi K3.1 Pro", "note": "Vision model for cloud hand-off."}],
     ST.ANTHROPIC: [
         {"id": "claude-sonnet-5-5", "name": "Claude Sonnet 5.5", "note": "Recommended. Quick, and good at using apps."},
         {"id": "claude-opus-5-5", "name": "Claude Opus 5.5", "note": "Stronger on long, tricky tasks."},
@@ -153,6 +155,7 @@ class Prefs:
                 ST.ANTHROPIC: keys[K.ANTHROPIC_KEY]["saved"],
                 ST.OPENAI: keys[K.OPENAI_KEY]["saved"],
                 ST.CHATGPT: chat["signed_in"] and chat["plan"],
+                ST.GATEWAY: C.credentials({"handoff.provider": ST.GATEWAY}, self.env)[0],
             }
             models = {p: list(m) for p, m in MODELS.items()}
             for p, ids in self.fetched_models.items():
@@ -175,7 +178,7 @@ class Prefs:
                 },
                 "actions": self._actions(values, keys[K.TYPESAFE_KEY]),
                 "handoff": {
-                    "providers": PROVIDERS,
+                    "providers": [p for p in PROVIDERS if not values["privacy.gateway_only"] or p["id"] == ST.GATEWAY],
                     "provider": prov,
                     "models": models,
                     "connected": connected,
@@ -205,7 +208,8 @@ class Prefs:
         # in use: Jev only when chosen AND it has a key (else Kinglet answers); without a run, what is chosen
         current = ("jev" if st["on"] else "kinglet") if st is not None else (
             chosen if chosen != ST.JEV or key["saved"] else ST.KINGLET)
-        return {"models": ACTIONS, "chosen": chosen, "current": current, "pair": self.info.get("pair", ""),
+        models = [item for item in ACTIONS if item["local"]] if values["privacy.gateway_only"] else ACTIONS
+        return {"models": models, "chosen": chosen, "current": current, "pair": self.info.get("pair", ""),
                 "key": key, "help": JEV_HELP, "running": st, "test": self.tests.get("typesafe"),
                 "jev_model": values["actions.jev_model"]}
 
@@ -441,7 +445,9 @@ class Prefs:
         """A tile: "anthropic" | "chatgpt" | "openai". Picks the provider and a model that fits it."""
         p = c.get("provider")
         cur = self.settings().values
-        if p in (ST.ANTHROPIC, ST.CHATGPT, ST.OPENAI):
+        if cur["privacy.gateway_only"] and p != ST.GATEWAY:
+            raise ValueError("Only Vercel AI Gateway is allowed by the privacy setting.")
+        if p in ST.PROVIDERS:
             provider = p
             ids = {m["id"] for m in MODELS[p]} | set(self.fetched_models.get(p, []))
             model = cur["handoff.model"] if cur["handoff.model"] in ids else ST.DEFAULT_MODELS[p]
@@ -521,6 +527,8 @@ class Prefs:
         self.run_async(run)
 
     def _cmd_signin(self, c):
+        if self.settings()["privacy.gateway_only"]:
+            raise ValueError("Only Vercel AI Gateway is allowed by the privacy setting.")
         from ..agent import chatgpt_auth as CA
         if self.signin is not None:
             self.signin.cancel()
@@ -634,6 +642,8 @@ OPEN_TARGETS = {
 
 def test_connection(provider: str, values: dict, env, st) -> tuple[bool, str, list]:
     """(ok, message for the person, model ids found). One small request that costs nothing (a model list)."""
+    if values.get("privacy.gateway_only") and provider != ST.GATEWAY:
+        return False, "Only Vercel AI Gateway is allowed by the privacy setting.", []
     try:
         if provider == "typesafe":
             from ..live import jev as J

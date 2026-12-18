@@ -1,0 +1,11 @@
+{
+  "name": "opendive-ai-gateway-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --env-file=../../.env.local index.ts"
+  },
+  "dependencies": {
+    "ai": "^7.1.15"
+  }
+}

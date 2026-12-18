@@ -271,7 +271,7 @@
     var provMenu = pick("reason.provider", [["off", "Off"]].concat(h.providers.map(function (x) { return [x.id, x.name]; })),
       f.online ? h.provider : "off", "Provider");
     var rows = row("Provider", f.online ? esc(p.via) + (conn ? " · connected" : "") : "Off. Everything stays on this Mac.",
-      (f.online && !conn ? connectBtn(p.id, CONNECT[p.id]) : "") + provMenu);
+      (f.online && !conn && CONNECT[p.id] ? connectBtn(p.id, CONNECT[p.id]) : "") + provMenu);
     if (f.online) {
       var list = modelsOf(p.id), cur = byId(list, v["handoff.model"]), opts = list.map(function (m) { return [m.id, m.name]; });
       if (!cur) opts.unshift([v["handoff.model"], v["handoff.model"]]);
@@ -279,8 +279,8 @@
     } else {
       rows += row("Model", "Pick a provider first.", '<span class="select"><select disabled aria-label="Model"><option>None</option></select></span>', "disabled");
     }
-    var whom = { anthropic: "Anthropic", chatgpt: "OpenAI", openai: "OpenAI" }[h.provider];
-    var note = f.online ? "Each step sends a screenshot and the names of what's on screen to " + whom + ". Screenshots are never saved." : "";
+    var whom = providerName(h.provider);
+    var note = f.online ? "Each step sends a screenshot and the names of what's on screen to " + whom + "." : "";
     return ['Reasoning', "For long or open-ended requests Kinglet can't do alone.", '<div class="group">' + rows + '</div>' +
       (note ? '<p class="sheet-privacy">' + esc(note) + '</p>' : ""), ""];
   }
