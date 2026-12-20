@@ -481,6 +481,55 @@ def test_the_microphone_is_open_only_while_listening(world):
     eng.close()
 
 
+def test_a_microphone_that_does_not_open_turns_listening_off_and_says_why(capsys):
+    """Issue #5: the voice thread died without a word, and OpenDive went on showing that it listened."""
+    from types import SimpleNamespace as NS
+    from fastcu.live.voice import VoiceUnavailable
+    got, broken = [], [VoiceUnavailable("No microphone")]
+
+    class Voice:
+        def __init__(self):
+            self.audio, self.opened = NS(closed=False), 0
+            self.audio.close = lambda: setattr(self.audio, "closed", True)
+
+        def events(self):
+            self.opened += 1
+            if broken[0] is not None:
+                raise broken[0]
+            while not self.audio.closed:
+                time.sleep(0.005)
+            return iter(())
+    sess = NS(dry_run=True, asynchronous=False, ask=None, policy=NS(big=None, context=None), hands=NS(ops=NS()))
+    tr, v = Translator(got.append), Voice()
+    eng = Engine(sess, tr, voice=v, gate=False)
+
+    def until(cond, s=3.0):
+        t = time.monotonic()
+        while not cond() and time.monotonic() - t < s:
+            time.sleep(0.005)
+        return cond()
+    errors = lambda: [e["message"] for e in got if e["type"] == "error"]           # noqa: E731
+    ended = lambda: until(lambda: not eng._voice_thread.is_alive())                # noqa: E731
+
+    eng.prime()                                             # the hold keys went down, perhaps for another shortcut
+    assert ended() and v.opened == 1 and errors() == [] and not eng._voice_running
+    eng.listen(True)
+    assert ended() and v.opened == 2 and not tr.listening and tr.state == "idle"
+    assert errors() == ["No microphone"] and capsys.readouterr().err == ""
+    eng._utterance_open = True                              # lost in the middle of a command: dropped, not acted on
+    broken[0] = OSError("device gone")
+    eng.listen(True)
+    assert ended() and errors()[1:] == ["Not listening: OSError: device gone"] and not tr.listening
+    assert eng.inbox.get_nowait().kind == STOP and "device gone" in capsys.readouterr().err       # and in the log
+    eng.command(E.command("word", text="mute"))             # typing a command does not need the microphone
+    assert eng.inbox.get_nowait().text == "mute"
+    broken[0] = None
+    eng.listen(True)                                        # it works again: nothing is left over from the failures
+    assert until(lambda: v.opened == 4) and tr.listening and len(errors()) == 2
+    eng.listen(False)
+    assert ended() and not eng._voice_running
+
+
 def test_voice_source_reports_a_level_per_block():
     np = pytest.importorskip("numpy")
     from fastcu.live import voice as V

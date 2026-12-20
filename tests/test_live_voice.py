@@ -4,6 +4,7 @@ Earlybird model on a recording, skipped when the model is not available offline.
 import io
 import os
 import sys
+import types
 import wave
 
 import numpy as np
@@ -543,3 +544,85 @@ def test_cli_voice_run_the_final_reading_corrects_the_unfinished_step_async(worl
     out = capsys.readouterr()
     assert rc == 0 and world.opened == ["Spotify", "Finder"], out.out + out.err
     assert "[final reading] 'and book finder' -> 'and open finder'" in out.out + out.err
+
+
+def fake_sounddevice(monkeypatch, devices, refuses=()):
+    """sounddevice with these devices; InputStream fails as the real one does without a device, or at a refused rate."""
+    class PortAudioError(Exception):
+        pass
+
+    class InputStream:
+        def __init__(self, samplerate, **kw):
+            if not any(d["max_input_channels"] for d in devices):
+                raise PortAudioError("Error querying device -1")
+            if samplerate in refuses:
+                raise PortAudioError("Invalid sample rate")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def query_devices(device=None, kind=None):
+        if kind is None:
+            return devices
+        found = [d for d in devices if d["max_input_channels"]]
+        if not found:
+            raise PortAudioError("Error querying device -1")
+        return found[0]
+    sd = types.SimpleNamespace(PortAudioError=PortAudioError, InputStream=InputStream, query_devices=query_devices,
+                               default=types.SimpleNamespace(device=[-1, 0]))
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
+
+
+def test_no_microphone_is_said_plainly(monkeypatch):
+    """A Mac mini has no microphone of its own (issue #5)."""
+    speakers = {"name": "Mac mini Speakers", "max_input_channels": 0, "default_samplerate": 48000.0}
+    for devices in ([], [speakers]):
+        fake_sounddevice(monkeypatch, devices)
+        with pytest.raises(V.VoiceUnavailable, match="No microphone"):
+            next(V.MicInput().chunks())
+    usb = {"name": "Shure MV7", "max_input_channels": 1, "default_samplerate": 48000.0}
+    fake_sounddevice(monkeypatch, [speakers, usb], refuses=(SR,))     # one that refuses 16 kHz: its own rate, as before
+    mic = V.MicInput()
+    mic.closed = True
+    assert list(mic.chunks()) == [] and mic.rate == 48000
+
+
+def test_after_an_error_the_next_utterance_starts_clean(tmp_path):
+    """The recognizer fails in the middle of a held command: none of its audio is in the next one."""
+    class Audio:
+        level = 0.5
+
+        def chunks(self):
+            yield from [np.full(STEP, self.level, np.float32)] * 4
+
+        def close(self):
+            pass
+
+    class Rec:
+        started, fed, broken = 0, [], True
+
+        def start(self):
+            self.started, self.fed = self.started + 1, []
+
+        def feed(self, chunk):
+            self.fed.append(float(chunk[0]))
+            if self.broken and len(self.fed) == 3:
+                raise RuntimeError("the model failed")
+            return []
+
+        def finish(self):
+            return []
+    audio, rec = Audio(), Rec()
+    src = V.VoiceSource(audio, rec)
+    src.recordings = V.Recordings(str(tmp_path / "rec"))
+    src.listener.begin()
+    with pytest.raises(RuntimeError, match="the model failed"):
+        list(src.events())
+    assert rec.started == 1 and len(rec.fed) == 3 and src.recordings.n == 0
+    rec.broken, audio.level = False, 0.25
+    src.listener.begin()
+    list(src.events())
+    assert rec.started == 2 and rec.fed and set(rec.fed) == {0.25}

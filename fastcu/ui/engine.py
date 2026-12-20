@@ -22,6 +22,7 @@ from __future__ import annotations
 import queue
 import threading
 import time
+import traceback
 
 from ..schema import HANDOFF, NONE
 from . import events as E
@@ -840,8 +841,25 @@ class Engine:
                         begin = getattr(getattr(self.voice, "listener", None), "begin", None)
                         if begin is not None:
                             begin()
-        finally:
-            self._voice_running = False
+        except Exception as e:
+            self._voice_failed(e)
+
+    def _voice_failed(self, e: Exception) -> None:
+        """The voice thread ends on an error (there is no microphone, or it does not open): listening goes off and
+        the interface says why. Nothing is said when only prime() had opened it: nobody asked to listen yet."""
+        from ..live.voice import VoiceUnavailable
+        known = isinstance(e, VoiceUnavailable)
+        with self._vlock:
+            self._voice_running = self._primed = False
+            self._drain = None
+            if self.tr.listening and not self.closed:
+                if self._utterance_open:         # half a command is dropped, not acted on
+                    self.inbox.put(self._WE(self._STOP))
+                    self._utterance_open = False
+                self.tr.emit("error", where="ui:voice", message=str(e) if known else f"Not listening: {type(e).__name__}: {e}")
+                self.tr.set_listening(False)
+        if not known:
+            traceback.print_exc()
 
     def _voice_loop(self) -> None:
         for ev in self.voice.events():

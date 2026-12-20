@@ -246,6 +246,9 @@ class MicInput:
                                     device=dev, callback=callback)
             self.rate = SR
         except sd.PortAudioError:
+            if not any(d["max_input_channels"] > 0 for d in sd.query_devices()):
+                # PortAudio lists the devices once, when it is loaded: one connected later is not seen
+                raise VoiceUnavailable("No microphone found") from None
             rate = int(sd.query_devices(dev, "input")["default_samplerate"])
             stream = sd.InputStream(samplerate=rate, channels=1, dtype="float32",
                                     blocksize=int(self.block * rate / SR), device=dev, callback=callback)
@@ -641,6 +644,11 @@ class Listener:
         self.forced = self.held = False
         return out
 
+    def drop(self) -> None:
+        """Listening ended on an error: what was heard is forgotten, so that the next utterance starts clean."""
+        self.buf, self.pre = np.zeros(0, np.float32), []
+        self.active = self.forced = self.held = False
+
     def _block(self, block: np.ndarray) -> list[Heard]:
         self.samples += len(block)
         speech = self.vad(block)
@@ -815,6 +823,11 @@ class VoiceSource:
             yield from self._out(self.listener.close())
             if self.recordings is not None:         # the microphone closed with audio nothing was heard in
                 self._keep(lambda: self.recordings.save([], [], why="closed"))
+        except Exception:
+            self.listener.drop()
+            if self.recordings is not None:
+                self.recordings.drop()
+            raise
         finally:
             self.audio.close()
 
