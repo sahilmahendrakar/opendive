@@ -15,6 +15,7 @@ import fastcu.live.macos as MO
 import fastcu.ui.mac as M
 from fastcu.live import hands as H
 from fastcu.live.macos import SYNTHETIC_MARK, MacOps, PostedEvents
+from fastcu.mac.ax import MainThreadBusy
 from fastcu.ui import events as E
 from fastcu.ui.engine import STOPPED_PREFIX, GatedHands, GatedOps, Stopped, StopGate
 
@@ -1217,3 +1218,138 @@ def test_a_flag_set_on_the_gated_hands_reaches_the_hands_that_act():
     assert inner.goal_steps is True and gh.goal_steps is True
     gh.goal_steps = False
     assert inner.goal_steps is False
+
+
+# ------------------------------------------------- the engine's calls on the main thread (issue #3)
+
+class FakeHandler:
+    """performSelectorOnMainThread: the job waits until the test (the main thread) runs it."""
+
+    def __init__(self):
+        self.jobs = queue.Queue()
+
+    def performSelectorOnMainThread_withObject_waitUntilDone_(self, sel, job, wait):
+        assert (sel, wait) == ("runJob:", False)
+        self.jobs.put(job)
+
+
+def _engine_call(sh, fn, **kw):
+    """sh.on_main(fn) on a worker thread: (thread, its one result or exception)."""
+    out = []
+
+    def run():
+        try:
+            out.append(sh.on_main(fn, **kw))
+        except Exception as e:
+            out.append(e)
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return t, out
+
+
+def test_on_main_runs_on_the_main_thread_and_gives_the_result_back():
+    sh, eng, _ = _shell()
+    sh.handler = FakeHandler()
+    t, out = _engine_call(sh, threading.current_thread)
+    sh.handler.jobs.get(timeout=5).run()
+    t.join(5)
+    assert out == [threading.main_thread()]
+    t, out = _engine_call(sh, lambda: 1 / 0)
+    sh.handler.jobs.get(timeout=5).run()
+    t.join(5)
+    assert isinstance(out[0], ZeroDivisionError)
+    assert sh.on_main(lambda: 7) == 7 and sh.handler.jobs.empty()          # already there: no round trip
+
+
+def test_a_call_the_main_thread_did_not_start_in_time_never_runs(monkeypatch):
+    monkeypatch.setattr(M, "MAIN_WAIT_S", 0.1)
+    sh, eng, _ = _shell()
+    sh.handler, pressed = FakeHandler(), []
+    t, out = _engine_call(sh, lambda: pressed.append(1))
+    t.join(5)
+    assert isinstance(out[0], MainThreadBusy)
+    sh.handler.jobs.get(timeout=5).run()                                   # the main thread gets to it too late
+    assert pressed == []
+    monkeypatch.setattr(M, "MAIN_WAIT_S", 60)
+
+    def slow():                                                            # started in time: waited for
+        M.MAIN_WAIT_S = 0
+        time.sleep(0.2)
+        return "done"
+    t, out = _engine_call(sh, slow)
+    sh.handler.jobs.get(timeout=5).run()
+    t.join(5)
+    assert out == ["done"]
+
+
+def test_a_press_that_waited_for_the_main_thread_does_not_run_after_a_stop():
+    """Esc Esc reaches the main thread before the press the engine has just asked it for."""
+    sh, eng, _ = _shell()
+    sh.handler, eng.gate, pressed = FakeHandler(), StopGate(), []
+    for acts, want in ((True, []), (False, [1])):                          # reading goes on
+        t, out = _engine_call(sh, lambda: pressed.append(1), acts=acts)
+        job = sh.handler.jobs.get(timeout=5)
+        eng.gate.close("esc esc")
+        job.run()
+        t.join(5)
+        assert pressed == want and isinstance(out[0], MainThreadBusy) == acts
+        eng.gate.open()
+
+
+def test_quitting_frees_an_engine_that_waits_for_the_main_thread(monkeypatch):
+    monkeypatch.setattr(M, "MAIN_WAIT_S", 60)
+    sh, eng, _ = _shell()
+    sh.handler = FakeHandler()
+    t, out = _engine_call(sh, lambda: None)                                # not started yet
+    sh.handler.jobs.get(timeout=5)
+    sh._down = True
+    t.join(5)
+    assert not t.is_alive() and isinstance(out[0], MainThreadBusy)
+    sh._down = False
+    joined = []
+
+    def quit_():                                                           # "Quit OpenDive" pressed by the engine:
+        sh._down = True                                                    # shutdown runs inside the call, and joins
+        t.join(5)                                                          # the engine thread that waits for it
+        joined.append(not t.is_alive())
+    t, out = _engine_call(sh, quit_)
+    sh.handler.jobs.get(timeout=5).run()
+    assert joined == [True] and isinstance(out[0], MainThreadBusy)
+    t, out = _engine_call(sh, lambda: None)                                # and nothing new is asked
+    t.join(5)
+    assert isinstance(out[0], MainThreadBusy) and sh.handler.jobs.empty()
+
+
+def test_the_panel_takes_the_keyboard_between_two_focus_queries(monkeypatch):
+    sh, eng, _ = _shell()
+    asking, log = threading.Event(), []
+
+    def engine():
+        with sh.own_focus() as own:
+            asking.set()
+            sh.panel_key.wait(5)                                           # the panel wants the keyboard, and this
+            time.sleep(0.15)                                               # thread is held up before it asks macOS
+            log.append(("asked", own))
+        with sh.own_focus() as own:
+            log.append(("asked", own))
+    t = threading.Thread(target=engine, daemon=True)
+    t.start()
+    assert asking.wait(5)
+    sh.panel_takes_key()
+    log.append("key")
+    t.join(5)
+    assert log[0] == ("asked", False) and sorted(map(str, log[1:])) == ["('asked', True)", "key"]
+    monkeypatch.setattr(M, "QUERY_WAIT_S", 0.05)
+    with sh.focus_query:                                                   # one that never ends does not stop the interface
+        sh.panel_takes_key()
+    assert sh.panel_key.is_set()
+
+
+def test_the_shell_gives_the_engines_operations_its_main_thread():
+    sh, eng, _ = _shell()
+    sh.connect_ops()                                                       # an engine without operations: nothing to do
+    reader = type("R", (), {"ax": type("Ax", (), {"AS": None, "on_main": None, "own_focus": None})()})()
+    eng.ops = GatedOps(MacOps(reader), StopGate())
+    sh.connect_ops()
+    assert eng.ops.before_keys == sh.keys_leave_panel
+    assert reader.ax.on_main == sh.on_main and reader.ax.own_focus == sh.own_focus

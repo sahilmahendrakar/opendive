@@ -3,14 +3,19 @@
 See tests/fake_macos.py: this checks our code against our understanding of pyobjc, not
 against the real thing.
 """
+import contextlib
 import json
 import os
+import queue
+import threading
+import types
 
 import pytest
 
 from fastcu.schema import load_contexts, validate
 from fastcu.mac import ax, bench, capture, doctor, tabs as tabs_mod
 from fastcu.mac.walk import Limits
+from fastcu.live.macos import MacOps
 
 from fake_macos import World
 from mac_fixtures import FOCUSED, TABS, WINDOW_TITLE, mi, top, el, safari_menubar, safari_window
@@ -192,3 +197,90 @@ def test_bench_capture_parts_on_the_simulated_mac(world):
     world.trusted = False
     res, labels = bench.bench_capture_parts(repeats=1)
     assert "Accessibility" in res["error"] and labels == []
+
+
+# ------------------------------------------------- OpenDive's own windows, read from the engine thread (issue #3)
+
+class Main:
+    """The interface's two threads: `engine(fn)` runs fn on a worker while this (the main) thread serves on_main."""
+
+    def __init__(self):
+        self.jobs, self.served = queue.Queue(), 0
+
+    def on_main(self, fn, acts=False):
+        if threading.current_thread() is threading.main_thread():
+            return fn()
+        answer = queue.Queue()
+        self.jobs.put((fn, answer))
+        return answer.get(timeout=5)
+
+    def engine(self, fn):
+        out = []
+        t = threading.Thread(target=lambda: (out.append(fn()), self.jobs.put(None)), daemon=True)
+        t.start()
+        while (job := self.jobs.get(timeout=5)) is not None:
+            self.served += 1
+            job[1].put(job[0]())
+        return out[0]
+
+
+def own_window(main=True, visible=True):
+    return types.SimpleNamespace(isVisible=lambda: visible, canBecomeMainWindow=lambda: main)
+
+
+def test_calls_on_our_own_elements_run_on_the_main_thread(world):
+    me = os.getpid()
+    world.add_app("OpenDive", "com.opendive.app", me, notes_menubar(), notes_window())
+    r, m = ax.MacReader(), Main()
+    ops = MacOps(r)
+
+    def everything(pid):
+        info, stats = r.window(pid)
+        win = ops.attrs(ops.app_element(pid), ["AXFocusedWindow"])["AXFocusedWindow"]
+        return (r.menu_tree(pid)[1]["nodes"], stats["nodes"], info["title"], ops.action_names(win),
+                ops.perform(win), ops.set_attr(win, "AXMinimized", False))
+
+    want = everything(me)
+    assert want[2:] == ("Notes", ["AXPress"], 0, 0) and world.off_main == []
+    assert m.engine(lambda: everything(me)) == want
+    assert {"AXMenuBar", "AXChildren", "action names", "AXPress", "set AXMinimized"} <= set(world.off_main)   # the crash
+    world.off_main.clear()
+    r.ax.on_main = m.on_main
+    assert m.engine(lambda: everything(me)) == want and world.off_main == [] and m.served > 10
+    m.served = 0
+    assert m.engine(lambda: everything(400)) == want and m.served == 0          # another app: never on the main thread
+
+
+def test_front_does_not_ask_macos_while_our_panel_has_the_keyboard(world):
+    """Return in the text field: the panel still has the keyboard when the engine reads the screen."""
+    me = os.getpid()
+    world.add_app("OpenDive", "com.opendive.app", me, notes_menubar(), notes_window(), front=True)
+    world.menubar_pid = 501
+    r, m = ax.MacReader(), Main()
+    r.ax.on_main, own = m.on_main, [True]
+    r.ax.own_focus = lambda: contextlib.nullcontext(own[0])
+    front = m.engine(r.front)
+    assert (front["name"], front["via"]) == ("Safari", "menubar") and world.off_main == []
+    world.menubar_pid, world.own_windows = me, [own_window(main=False), own_window()]       # Settings is in front
+    front = m.engine(r.front)
+    assert (front["pid"], front["via"]) == (me, "own") and world.off_main == []
+    own[0], world.front_pid = False, 501
+    assert m.engine(r.front)["via"] == "ax"
+
+
+def test_a_busy_main_thread_answers_like_a_busy_app_and_nothing_is_pressed(world):
+    me = os.getpid()
+    world.add_app("OpenDive", "com.opendive.app", me, notes_menubar(), notes_window())
+    r = ax.MacReader()
+    ops, el = MacOps(r), world.app_elements[me]
+
+    def busy(fn, acts=False):
+        raise ax.MainThreadBusy("busy")
+    r.ax.on_main = busy
+    assert r.ax.attr_raw(el, "AXTitle") is None and r.ax.last_error == -25204
+    assert r.ax.attrs(el, ["AXTitle", "AXRole"]) == {} and r.ax.batch_failures == 0
+    assert ops.perform(el) == -25204 and ops.set_attr(el, "AXTitle", "x") == -25204
+    with pytest.raises(ax.MainThreadBusy):                                      # not "it has no actions"
+        ops.action_names(el)
+    assert world.performed == [] and world.set_calls == [] and r._own_window_shown() is True
+    assert r.window(501)[0]["title"] == WINDOW_TITLE

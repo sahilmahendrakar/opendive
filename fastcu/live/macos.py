@@ -29,6 +29,7 @@ from collections import deque
 from dataclasses import dataclass
 
 from ..mac import tree as T
+from ..mac.ax import CANNOT_COMPLETE, MainThreadBusy, _pair
 
 # US ANSI virtual key codes (Carbon kVK_*): only what the system actions use.
 KEYCODES = {
@@ -308,9 +309,11 @@ class MacOps:
 
     def action_names(self, el) -> list[str]:
         try:
-            err, names = self.AS.AXUIElementCopyActionNames(el, None)
+            err, names = self.ax.call("AXUIElementCopyActionNames", el, None)
         except Exception:
             return []
+        if err == CANNOT_COMPLETE and self.ax.own(el):     # "no AXPress" would be answered with a click at its place
+            raise MainThreadBusy("OpenDive's own window did not answer")
         return [str(n) for n in (names or [])] if err == 0 else []
 
     def focused_element(self, pid: int):
@@ -352,7 +355,7 @@ class MacOps:
         if why:
             raise ScreenLocked("press", why)
         try:
-            return int(self.AS.AXUIElementPerformAction(el, action))
+            return int(_pair(self.ax.call("AXUIElementPerformAction", el, action))[0])
         except Exception:
             return -25200
 

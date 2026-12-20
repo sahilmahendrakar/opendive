@@ -64,8 +64,10 @@ import signal
 import sys
 import threading
 import time
+from contextlib import contextmanager
 
 from ..live.macos import KEYCODES, MODS_HELD, POSTED, SYNTHETIC_MARK
+from ..mac.ax import MainThreadBusy
 from . import events as E
 
 HUD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hud")
@@ -103,6 +105,9 @@ SHADOW_AFTER_S = 0.1                              # after the text field opens o
 KEY_CHECK_S = 0.15                                # after giving activation back: still key? order out and in
 FOCUS_CHECK_S = 0.25                              # after a click into the panel: give the keyboard back?
 FIELD_WAIT_S = 60.0                               # fastcu's keys wait at most this long for the pill's field
+MAIN_WAIT_S = 0.5                                 # the engine waits this long for the main thread to START a call (on_main)
+QUERY_WAIT_S = 1.5                                # the panel waits this long for a focus query that has begun (own_focus):
+                                                  # longer than one lasts when the front app hangs (ax.py message_timeout, 1 s)
 
 # AppKit constants (numeric, so that this module imports without AppKit)
 NS_ACCESSORY = 1                                  # NSApplicationActivationPolicyAccessory
@@ -535,6 +540,28 @@ class KeyFocus:
         self.field = self.clicking = False
 
 
+class MainJob:
+    """One call handed to the main thread. Whoever takes `claim` first decides: the main thread runs it, or the
+    engine gives up and it never runs (a press must not fire late). Nothing ever waits for `claim`."""
+
+    def __init__(self, fn):
+        self.fn, self.claim, self.done = fn, threading.Lock(), threading.Event()
+        self.result = self.error = None
+
+    def run(self) -> None:
+        if not self.claim.acquire(blocking=False):
+            return
+        try:
+            self.result = self.fn()
+        except Exception as e:                     # raised again on the engine thread
+            self.error = e
+        finally:
+            self.done.set()
+
+    def cancel(self) -> bool:
+        return self.claim.acquire(blocking=False)
+
+
 # ---------------------------------------------------------------- the pages
 
 class PageQueue:
@@ -763,10 +790,9 @@ def objc_classes() -> dict:
             sh = getattr(self, "shell", None)
             if sh is not None:                 # the app that had the keyboard (still frontmost at this point)
                 sh.front_before_key = _guard(lambda: AppKit.NSWorkspace.sharedWorkspace().frontmostApplication())
+                sh.panel_takes_key()
             objc.super(FastcuPanel, self).becomeKeyWindow()
             dlog("panel became key")
-            if sh is not None:
-                sh.panel_key.set()
 
         def resignKeyWindow(self):             # overridden (AppKit calls it), never called by fastcu
             objc.super(FastcuPanel, self).resignKeyWindow()
@@ -846,6 +872,9 @@ def objc_classes() -> dict:
         def leavePanel_(self, obj):
             _guard(self.shell.leave_panel)
 
+        def runJob_(self, job):
+            _guard(job.run)
+
         def menuNeedsUpdate_(self, menu):
             _guard(self.shell.update_menu)
 
@@ -899,6 +928,7 @@ class Shell:
         self.notices: list = []                # the shell's own error events, shown again after every hello
         self.panel_key = threading.Event()     # mirrors "the panel is the key window" for the engine thread
         self._left = threading.Event()
+        self.focus_query = threading.Lock()    # held while the engine asks macOS which app has the keyboard
         self._down = False
         self.front_before_key = None           # NSRunningApplication frontmost when the panel last became key
 
@@ -1765,6 +1795,53 @@ class Shell:
         self._do_focus(self.focus.leave())
         self._left.set()
 
+    # -- Accessibility calls that land in OpenDive itself (AXBackend.on_main, AXBackend.own_focus)
+    def connect_ops(self) -> None:
+        """Give the engine's operations what they need from the main thread."""
+        ops = getattr(self.engine, "ops", None)
+        if ops is not None and hasattr(ops, "before_keys"):
+            ops.before_keys = self.keys_leave_panel
+        ax = getattr(ops, "ax", None)              # the screen reader's too: both share one MacReader
+        if ax is not None:
+            ax.on_main, ax.own_focus = self.on_main, self.own_focus
+
+    def on_main(self, fn, acts: bool = False):
+        """fn() on the main thread, its result here. MainThreadBusy: not started within MAIN_WAIT_S (it never runs
+        then), or OpenDive is quitting (shutdown holds the main thread until the engine is done). A call that has
+        started is waited for: given up on, a press could be done twice. `acts`: it changes something, so it does
+        not run either when a stop (StopGate) came while it was waiting."""
+        if threading.current_thread() is threading.main_thread():
+            return fn()
+        if self._down:
+            raise MainThreadBusy("quitting")
+        gate = getattr(self.engine, "gate", None)
+
+        def run():
+            if acts and gate is not None and gate.closed:
+                raise MainThreadBusy("stopped")
+            return fn()
+        job, t0 = MainJob(run), time.monotonic()
+        self.handler.performSelectorOnMainThread_withObject_waitUntilDone_("runJob:", job, False)
+        while not job.done.wait(0.05):
+            if self._down or (time.monotonic() - t0 > MAIN_WAIT_S and job.cancel()):
+                job.cancel()
+                raise MainThreadBusy("quitting" if self._down else "the main thread is busy")
+        if job.error is not None:
+            raise job.error
+        return job.result
+
+    @contextmanager
+    def own_focus(self):
+        """On the ENGINE thread, around the question which app has the keyboard: True when it is this panel."""
+        with self.focus_query:
+            yield self.panel_key.is_set()
+
+    def panel_takes_key(self) -> None:
+        """The panel is about to be key: from here on no focus query starts, and one that has begun ends first."""
+        self.panel_key.set()
+        if self.focus_query.acquire(timeout=QUERY_WAIT_S):
+            self.focus_query.release()
+
     def after_click(self) -> None:
         self.focus.mouse_up()
         self.handler.performSelector_withObject_afterDelay_("focusCheck:", None, FOCUS_CHECK_S)
@@ -2012,9 +2089,7 @@ class Shell:
 
     def run(self):
         app = self.build()
-        ops = getattr(self.engine, "ops", None)
-        if ops is not None and hasattr(ops, "before_keys"):
-            ops.before_keys = self.keys_leave_panel
+        self.connect_ops()
         # Ctrl-C in the terminal: Python runs this at the next timer tick (main thread), then quits cleanly
         signal.signal(signal.SIGINT, lambda *a: self.quit())
         signal.signal(signal.SIGTERM, lambda *a: self.quit())     # kill / scripts/fastcu-app --stop

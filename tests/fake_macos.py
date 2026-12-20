@@ -7,8 +7,10 @@ code is internally consistent; it cannot prove that the real pyobjc behaves this
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
+import threading
 import types
 
 from fastcu.mac import tree as T
@@ -136,6 +138,10 @@ class World:
         self.ran: list[list[str]] = []                  # tools run (osascript, screencapture ...)
         self.tool_result: dict[str, tuple[int, str, str]] = {}   # argv[0] basename -> (rc, out, err)
         self.press_error = 0
+        # OpenDive's own process (add_app(..., pid=os.getpid())): AppKit code that must run on the main thread
+        self.menubar_pid = 0                            # the app that owns the menu bar (0: the one in front)
+        self.own_windows: list = []                     # NSApp.windows()
+        self.off_main: list[str] = []                   # calls that reached this process off the main thread
 
     def add_app(self, name, bundle_id, pid, menubar=None, window=None, focused=None, regular=True,
                 frame_attr=True, front=False, path=None):
@@ -168,9 +174,16 @@ class World:
                 s += "\n"
         return s
 
+    def _in_process(self, el, what: str) -> None:
+        """The real macOS answers a call about the calling process inside it, on the calling thread."""
+        pid = self.front_pid if el is self.systemwide else el.pid
+        if pid == os.getpid() and threading.current_thread() is not threading.main_thread():
+            self.off_main.append(what)
+
     # -- the fake C functions
     def _get(self, el, name):
         self.calls += 1
+        self._in_process(el, name)
         if not self.trusted:
             return API_DISABLED, None
         if el is self.systemwide:
@@ -203,6 +216,7 @@ class World:
         return 0, NSArray(values)
 
     def perform_action(self, el, action):
+        self._in_process(el, action)
         if not self.trusted:
             return API_DISABLED
         if el.attrs.get("_dead"):
@@ -213,11 +227,13 @@ class World:
         return self.press_error
 
     def action_names(self, el, out):
+        self._in_process(el, "action names")
         if el.attrs.get("_dead"):
             return -25202, None
         return 0, NSArray(el.attrs.get("_actions", ("AXPress",)))
 
     def set_attribute(self, el, name, value):
+        self._in_process(el, "set " + name)
         self.set_calls.append((el.pid, name, value))
         el.attrs[name] = value
         if name == "AXFocused" and value and not el.attrs.get("_no_focus") and el.pid in self.app_elements:
@@ -275,7 +291,17 @@ class World:
             def frontmostApplication(self):
                 return w.apps.get(w.front_pid)
 
+            def menuBarOwningApplication(self):
+                return w.apps.get(w.menubar_pid or w.front_pid)
+
+        class _App:
+            def windows(self):
+                if threading.current_thread() is not threading.main_thread():
+                    w.off_main.append("NSApp.windows")
+                return NSArray(w.own_windows)
+
         AppKit = types.ModuleType("AppKit")
+        AppKit.NSApp = _App()
         AppKit.NSWorkspace = types.SimpleNamespace(sharedWorkspace=lambda: _Workspace())
         AppKit.NSRunningApplication = types.SimpleNamespace(
             runningApplicationWithProcessIdentifier_=lambda pid: w.apps.get(pid))

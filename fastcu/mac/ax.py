@@ -27,6 +27,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from contextlib import nullcontext
 
 from . import tree as T
 from .walk import Limits, walk_menu, walk_window
@@ -39,9 +40,10 @@ AX_ERRORS = {
     -25211: "API disabled", -25212: "no value", -25213: "parameterized attribute unsupported",
     -25214: "not enough precision",
 }
+CANNOT_COMPLETE = -25204
 # With these the element itself is unusable: asking attribute by attribute would only
 # repeat the same failure (and, for a hung app, the same timeout) many times over.
-_ELEMENT_DEAD = {-25202, -25204, -25211}
+_ELEMENT_DEAD = {-25202, CANNOT_COMPLETE, -25211}
 
 
 PANEL_SUBROLES = {"AXFloatingWindow", "AXSystemFloatingWindow"}
@@ -53,6 +55,10 @@ class MacUnavailable(RuntimeError):
 
 class ActivationError(RuntimeError):
     """An app could not be brought to the front."""
+
+
+class MainThreadBusy(RuntimeError):
+    """The main thread did not get to a call in time; the call was not made."""
 
 
 def _frameworks():
@@ -168,6 +174,13 @@ def plain(v, max_text: int = T.MAX_TEXT):
 class AXBackend:
     """Thin, failure-tolerant wrapper over the AX C functions."""
 
+    # macOS answers an AX call about THIS process inside it, on the calling thread. For OpenDive's own windows that
+    # is AppKit and WebKit code, which ends the process when it is not on the main thread (macOS 27). The interface
+    # reads the screen on a worker thread, so it sets both of these (fastcu.ui.mac.Shell); the tools need neither.
+    on_main = None    # on_main(fn, acts=False) -> fn() on the main thread, or MainThreadBusy; acts: not after a stop
+    own_focus = staticmethod(lambda: nullcontext(False))    # with own_focus() as own: OpenDive's panel has the keyboard
+    ACTING = ("AXUIElementPerformAction", "AXUIElementSetAttributeValue")
+
     def __init__(self, message_timeout: float = 1.0, batch: bool = True):
         self.AS, self.AppKit, self.Foundation = _frameworks()
         self.message_timeout = float(message_timeout)
@@ -179,6 +192,25 @@ class AXBackend:
         self.systemwide = self.AS.AXUIElementCreateSystemWide()
         # On the system-wide element the timeout applies to every AX call of this process.
         self.set_timeout(self.systemwide, self.message_timeout)
+
+    def main(self, fn):
+        """fn() on the main thread while the interface runs, else right here."""
+        return fn() if self.on_main is None else self.on_main(fn)
+
+    def own(self, el) -> bool:
+        """The element is OpenDive's and the interface runs: its calls go to the main thread."""
+        return self.on_main is not None and self.pid_of(el) == os.getpid()
+
+    def call(self, name: str, el, *args):
+        """An AX function that asks the element's app something: on the main thread when that app is OpenDive. If
+        the main thread is busy the call is never made, and the answer is the one a busy app gives."""
+        fn = getattr(self.AS, name)
+        if not self.own(el):
+            return fn(el, *args)
+        try:
+            return self.on_main(lambda: fn(el, *args), acts=name in self.ACTING)
+        except MainThreadBusy:
+            return CANNOT_COMPLETE, None
 
     # -- permissions
     def trusted(self) -> bool:
@@ -215,7 +247,7 @@ class AXBackend:
         """One attribute as pyobjc returns it, None on any failure."""
         self.calls += 1
         try:
-            err, value = _pair(self.AS.AXUIElementCopyAttributeValue(el, name, None))
+            err, value = _pair(self.call("AXUIElementCopyAttributeValue", el, name, None))
         except Exception as e:
             self._note("exception:" + type(e).__name__)
             return None
@@ -233,8 +265,8 @@ class AXBackend:
         if self.batch and self.batch_failures < 3:
             self.calls += 1
             try:
-                err, values = _pair(self.AS.AXUIElementCopyMultipleAttributeValues(
-                    el, names, 0, None))
+                err, values = _pair(self.call("AXUIElementCopyMultipleAttributeValues",
+                                              el, names, 0, None))
             except Exception as e:
                 self.batch_failures += 1
                 self._note("batch-exception:" + type(e).__name__)
@@ -252,7 +284,7 @@ class AXBackend:
 
     def set_attr(self, el, name: str, value) -> int | str:
         try:
-            err = self.AS.AXUIElementSetAttributeValue(el, name, value)
+            err = self.call("AXUIElementSetAttributeValue", el, name, value)
             return int(_pair(err)[0])
         except Exception as e:
             return "exception:" + type(e).__name__
@@ -345,12 +377,10 @@ class MacReader:
 
     def _own_window_shown(self) -> bool:
         try:
-            for w in self.AppKit.NSApp.windows():
-                if w.isVisible() and w.canBecomeMainWindow():
-                    return True
+            return self.ax.main(lambda: any(w.isVisible() and w.canBecomeMainWindow()
+                                            for w in self.AppKit.NSApp.windows()))
         except Exception:
             return True                                    # unknown: keep OpenDive (the old behaviour)
-        return False
 
     def _top_window_pid(self) -> int | None:
         """The pid of the frontmost normal window (layer 0, on screen) that is not this process's."""
@@ -377,8 +407,11 @@ class MacReader:
     def front(self) -> dict | None:
         """The app that has keyboard focus: {"name", "bundle_id", "pid", "path", "via"}."""
         pid, via = None, ""
-        el = self.ax.attr_raw(self.ax.systemwide, "AXFocusedApplication")
-        if el is not None:
+        with self.ax.own_focus() as own:                   # the answer is OpenDive: not asked (AXBackend.on_main)
+            el = None if own else self.ax.attr_raw(self.ax.systemwide, "AXFocusedApplication")
+        if own:
+            pid, via = os.getpid(), "own"
+        elif el is not None:
             pid, via = self.ax.pid_of(el), "ax"
         if not pid:
             self.pump(0.05)

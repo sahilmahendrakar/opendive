@@ -110,6 +110,21 @@ def test_menu_disabled_item_fails_before_acting(world, screen, hands):
     assert r.status == H.FAILED and "disabled" in r.reason
 
 
+def test_our_own_window_that_does_not_answer_is_not_clicked_instead(world, hands):
+    """Settings is in front and the main thread is busy: the press fails, no click lands on what covers it."""
+    world.add_app("OpenDive", "com.opendive.app", os.getpid(), finder_menubar(), finder_window(), front=True)
+    screen = Capturer(ax.MacReader(), app_scanner=lambda: world.installed).capture()
+    assert screen.front["name"] == "OpenDive"
+
+    def busy(fn, acts=False):
+        raise ax.MainThreadBusy("busy")
+    hands.ops.ax.on_main = busy
+    for cid in ("el:back-1", "menu:opendive.file.new_folder"):
+        r = hands.execute(hands.plan(cand(screen, cid), screen), dry_run=False)
+        assert r.status == H.FAILED, (cid, r)
+    assert world.performed == [] and world.events == []
+
+
 def test_element_press_focus_and_coordinate_fallback(world, screen, hands):
     r = hands.execute(hands.plan(cand(screen, "el:back-1"), screen), dry_run=False)
     assert r.status == H.DONE and r.fallback is None and world.performed == [("Back", "AXPress")]
